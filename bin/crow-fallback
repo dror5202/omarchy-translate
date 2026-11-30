@@ -1,0 +1,23 @@
+#!/bin/bash
+# crow-fallback LANGS TEXT
+# Runs crow against several Mozhi instances and engines, printing the first JSON
+# result that holds a translation. Public instances often get rate-limited
+# (HTTP 429), mostly on the Google engine, so one failure shouldn't mean no answer.
+langs=$1 text=$2
+
+configured=$(sed -n 's/^Instance=//p' "${XDG_CONFIG_HOME:-$HOME/.config}/crow-translate/crow-translate.conf" 2>/dev/null | head -1)
+instances=()
+for u in "$configured" https://mozhi.pussthecat.org https://mozhi.aryak.me https://mozhi.ducks.party https://mozhi.adminforge.de; do
+  [[ -n $u && " ${instances[*]} " != *" $u "* ]] && instances+=("$u")
+done
+
+for engine in google bing yandex; do
+  for url in "${instances[@]}"; do
+    out=$(timeout 6 crow -j -e "$engine" -u "$url" -t "$langs" -- "$text" 2>/dev/null) || continue
+    if jq -e '.translations | map(select((.text // "") | test("\\S"))) | length > 0' >/dev/null 2>&1 <<<"$out"; then
+      printf '%s\n' "$out"
+      exit 0
+    fi
+  done
+done
+exit 1

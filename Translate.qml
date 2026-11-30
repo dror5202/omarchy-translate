@@ -76,6 +76,8 @@ Item {
     root.startCrow(text)
   }
 
+  readonly property string crowScript: decodeURIComponent(String(Qt.resolvedUrl("bin/crow-fallback")).replace(/^file:\/\//, ""))
+
   function startCrow(text) {
     if (crowProc.running) {
       // A newer selection wins; the old run is dropped when it exits.
@@ -85,7 +87,7 @@ Item {
     }
     root.queuedText = ""
     crowProc.requestedText = text
-    crowProc.command = ["timeout", "25", "crow", "-j", "-t", root.languages.join("+"), "--", text]
+    crowProc.command = ["timeout", "30", root.crowScript, root.languages.join("+"), text]
     crowProc.running = true
   }
 
