@@ -39,6 +39,9 @@ Item {
   property real pointerX: 0
   property real pointerY: 0
   property string queuedText: ""
+  // When a key press last closed the card (pressing the hotkey again closes it
+  // through the press watcher before the hotkey itself arrives).
+  property real pressClosedAt: 0
 
   property bool historyOpened: false
 
@@ -59,6 +62,9 @@ Item {
       root.closePopup()
       return
     }
+    // The hotkey's own Super press already closed the card for the same text:
+    // keep the old "press again to dismiss" behaviour instead of reopening.
+    if (!root.popupOpened && text && text === root.popupSource && Date.now() - root.pressClosedAt < 1500) return
 
     root.showAt(cursor ? Number(cursor.x) : NaN, cursor ? Number(cursor.y) : NaN)
     if (!text) {
@@ -245,6 +251,23 @@ Item {
     property string requestedText: ""
     stdout: StdioCollector { id: crowOut; waitForEnd: true }
     onExited: function(exitCode) { Qt.callLater(function() { root.onCrowExited(exitCode) }) }
+  }
+
+  // Any key or mouse-button press anywhere closes the card. The watcher only
+  // observes input (never grabs it), so the press still reaches the app.
+  readonly property string pressScript: decodeURIComponent(String(Qt.resolvedUrl("bin/wait-any-press")).replace(/^file:\/\//, ""))
+
+  Process {
+    id: pressWatch
+    command: ["python3", "-I", root.pressScript]
+    running: root.popupOpened
+    stdout: SplitParser {
+      onRead: function(line) {
+        if (String(line).trim() !== "pressed") return
+        root.pressClosedAt = Date.now()
+        root.closePopup()
+      }
+    }
   }
 
   Timer {
