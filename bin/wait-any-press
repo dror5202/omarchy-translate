@@ -2,11 +2,24 @@
 # Block until any key or mouse button is pressed on any input device, then
 # print "pressed" and exit. Only observes /dev/input (needs the `input` group);
 # it never grabs, so the press still reaches the focused app.
-import glob, os, select, struct, sys
+#
+# Modifier keys alone don't count, and neither does the translate hotkey
+# (Super+Alt+T): the plugin handles that one itself, either replacing the card
+# with the new translation or closing it, so the card doesn't blink shut and
+# reopen.
+import array, fcntl, glob, os, select, struct, sys
 
 FMT = "llHHi"
 SIZE = struct.calcsize(FMT)
 EV_KEY = 1
+
+MODIFIERS = {29, 97, 42, 54, 56, 100, 125, 126}  # ctrl, shift, alt, super (left/right)
+SUPER = (125, 126)
+ALT = (56, 100)
+KEY_T = 20
+KEY_MAX = 0x2FF
+KEY_BYTES = KEY_MAX // 8 + 1
+EVIOCGKEY = 0x80000000 | (KEY_BYTES << 16) | (ord("E") << 8) | 0x18
 
 fds = []
 for path in glob.glob("/dev/input/event*"):
@@ -17,12 +30,31 @@ for path in glob.glob("/dev/input/event*"):
 if not fds:
     sys.exit(1)
 
+
+def held(codes):
+    """True when any of `codes` is held down on any device right now."""
+    for fd in fds:
+        buf = array.array("B", bytes(KEY_BYTES))
+        try:
+            fcntl.ioctl(fd, EVIOCGKEY, buf, True)
+        except OSError:
+            continue
+        if any(buf[c // 8] & (1 << (c % 8)) for c in codes):
+            return True
+    return False
+
+
 def is_press(code, value):
     if value != 1:                      # 1 = press (0 release, 2 autorepeat)
+        return False
+    if code in MODIFIERS:
+        return False
+    if code == KEY_T and held(SUPER) and held(ALT):
         return False
     if 0 < code < 0x100:                # keyboard keys
         return True
     return 0x110 <= code <= 0x117       # mouse buttons (left/right/middle/side...)
+
 
 while True:
     ready, _, _ = select.select(fds, [], [])

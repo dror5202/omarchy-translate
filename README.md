@@ -37,14 +37,17 @@ Avoid ALT + SHIFT combinations if you switch keyboard layouts with Alt+Shift.
 
 ## Use
 
-**Super + Alt + T** translates the selected text. Without a selection, it
-translates the clipboard instead.
+**Super + Alt + T** translates the text selected in the focused window. It
+copies the selection from that window (Ctrl+C, or Ctrl+Shift+C in terminals),
+so the clipboard ends up with it, and then with the translation. Text selected
+in other windows is never used. With nothing selected the card says so.
 
 - The card stays while the mouse is over it, and goes away by itself after a
   few seconds.
 - Left click copies the translation again and closes the card. Right click
   only closes it.
-- Pressing the key again on the same selection closes the card.
+- Pressing the key again on the same selection closes the card; on a new
+  selection it replaces the card.
 - **Super + ,** closes it like a notification (with the optional binding).
 
 **Super + Alt + H** opens the history:
@@ -72,7 +75,9 @@ order:
 ```
 
 Text is translated into the first language. Text already written in the first
-language is translated into the second language instead. Any number of
+language is translated into the second language instead. For Hebrew this is
+decided from the letters, not by the online detection: when at least half the
+letters are Hebrew it goes to the second language, otherwise to Hebrew. Any number of
 languages (up to 5) can be listed; run `crow -c` to see the codes.
 
 Without the file, the first language is Omarchy's UI language and the second

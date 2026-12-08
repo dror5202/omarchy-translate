@@ -17,7 +17,7 @@ import "TranslateModel.js" as Model
 Item {
   id: root
 
-  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+  Commons.Translations { id: pluginStrings; directory: Qt.resolvedUrl("i18n") }
 
   readonly property string home: Quickshell.env("HOME")
   readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME") || (root.home + "/.local/state")) + "/omarchy"
@@ -43,19 +43,69 @@ Item {
   // through the press watcher before the hotkey itself arrives).
   property real pressClosedAt: 0
 
+  // Which window set the primary selection last (its Hyprland address), and a
+  // counter that goes up on every clipboard change. Together they make sure
+  // only text selected in the focused window is translated, never a leftover
+  // selection from a window on another workspace.
+  property string primaryOwner: ""
+  property int clipSeq: 0
+  property var pending: null   // { cursor, primary, seq, until }
+
+  // The card's window and the history overlay exist only while needed.
+  property var popupScreen: null
   property bool historyOpened: false
+  property bool historyLoaded: false
 
   // ── Translating ──────────────────────────────────────────────────────────
 
+  readonly property var terminalClass: /alacritty|foot|kitty|ghostty|wezterm|konsole|xterm/i
+
   function translateSelection() {
-    if (!grabProc.running) grabProc.running = true
+    if (!grabProc.running && !root.pending) grabProc.running = true
   }
 
+  // Ask the focused window for its selection with its own copy shortcut, then
+  // wait for the clipboard to change. Chromium-based apps don't always put a
+  // selection in the primary buffer (text boxes, keyboard selections), so the
+  // primary buffer alone can still hold text from another window.
   function onGrabbed(raw) {
     var data = {}
     try { data = JSON.parse(raw) || {} } catch (e) {}
     var cursor = data.cursor && typeof data.cursor === "object" ? data.cursor : null
-    var text = Model.cleanSource(data.text)
+    var win = data.window && typeof data.window === "object" ? data.window : null
+    var address = win ? Model.normAddress(win.address) : ""
+    // The primary selection counts only when the focused window made it.
+    var primary = address && root.primaryOwner === address ? Model.cleanSource(data.text) : ""
+
+    if (!address) {
+      root.useSelection("", cursor)
+      return
+    }
+    var mods = root.terminalClass.test(String(win["class"] || "")) ? "CTRL SHIFT" : "CTRL"
+    root.pending = { cursor: cursor, primary: primary, seq: root.clipSeq, until: Date.now() + 700 }
+    Hyprland.dispatch('hl.dsp.send_shortcut({ mods = "' + mods + '", key = "C", window = "address:0x' + address + '" })')
+    copyWait.start()
+  }
+
+  function onCopyWaited(copied) {
+    var p = root.pending
+    if (!p) return
+    if (copied) {
+      clipRead.running = true
+      return
+    }
+    root.pending = null
+    root.useSelection(p.primary, p.cursor)
+  }
+
+  function onClipboardRead(raw) {
+    var p = root.pending
+    root.pending = null
+    if (!p) return
+    root.useSelection(Model.cleanSource(raw) || p.primary, p.cursor)
+  }
+
+  function useSelection(text, cursor) {
 
     // Same selection again while its card is up: treat the key as "dismiss".
     if (root.popupOpened && root.popupState === "done" && text === root.popupSource) {
@@ -76,8 +126,21 @@ Item {
     }
 
     root.popupSource = text
-    root.popupResult = null
     root.popupError = ""
+
+    // Translated before: show it from the history right away.
+    var target = Model.targetFor(text, root.languages)
+    var cached = Model.findEntry(root.history, text, target ? [target] : root.languages)
+    if (cached) {
+      var result = Object.assign({}, cached, { at: Date.now() })
+      root.popupResult = result
+      root.popupState = "done"
+      root.addHistory(result)
+      if (root.copyResult) root.copyText(result.translation)
+      return
+    }
+
+    root.popupResult = null
     root.popupState = "loading"
     root.startCrow(text)
   }
@@ -92,8 +155,13 @@ Item {
       return
     }
     root.queuedText = ""
+    // Hebrew (or whichever first language has a script rule) goes to the second
+    // language, anything else to the first; decided here from the letters, not
+    // by the online detection.
+    var target = Model.targetFor(text, root.languages)
+    crowProc.wanted = target ? [target] : root.languages
     crowProc.requestedText = text
-    crowProc.command = ["timeout", "30", root.crowScript, root.languages.join("+"), text]
+    crowProc.command = ["timeout", "30", root.crowScript, crowProc.wanted.join("+"), text]
     crowProc.running = true
   }
 
@@ -105,7 +173,7 @@ Item {
     }
     if (crowProc.requestedText !== root.popupSource) return
 
-    var result = code === 0 ? Model.pickResult(crowOut.text, root.languages) : null
+    var result = code === 0 ? Model.pickResult(crowOut.text, crowProc.wanted) : null
     if (!result) {
       root.popupError = code === 124 ? "timeout" : "failed"
       root.popupState = "error"
@@ -150,7 +218,7 @@ Item {
       x = screen.x + screen.width / 2
       y = screen.y + screen.height / 3
     }
-    popup.screen = screen
+    root.popupScreen = screen
     root.pointerX = x - screen.x
     root.pointerY = y - screen.y
     root.popupHovered = false
@@ -187,8 +255,21 @@ Item {
     if (root.historyOpened) root.historyOpened = false
     else {
       root.closePopup()
+      root.historyLoaded = true
       root.historyOpened = true
     }
+  }
+
+  // Drop the history overlay a little after it closes (after its fade-out).
+  onHistoryOpenedChanged: {
+    if (root.historyOpened) historyUnload.stop()
+    else historyUnload.restart()
+  }
+
+  Timer {
+    id: historyUnload
+    interval: 3000
+    onTriggered: if (!root.historyOpened) root.historyLoaded = false
   }
 
   // ── IPC, files, processes ────────────────────────────────────────────────
@@ -228,17 +309,18 @@ Item {
     onFileChanged: reload()
   }
 
-  // Selection (primary, falling back to the clipboard) and pointer position,
-  // read together so the card opens where the text was selected. The script is
-  // fixed; the selected text only ever travels as data.
+  // Primary selection, pointer position and focused window, read together so
+  // the card opens where the text was selected. The script is fixed; the
+  // selected text only ever travels as data.
   Process {
     id: grabProc
     command: ["bash", "-c", [
       "t=$(timeout 2 wl-paste --primary --type text --no-newline 2>/dev/null | head -c 20000)",
-      "[[ -n ${t//[[:space:]]/} ]] || t=$(timeout 2 wl-paste --type text --no-newline 2>/dev/null | head -c 20000)",
       "c=$(hyprctl -j cursorpos 2>/dev/null)",
       "jq -e 'type == \"object\"' >/dev/null 2>&1 <<<\"$c\" || c=null",
-      "jq -cn --arg t \"$t\" --argjson c \"$c\" '{text: $t, cursor: $c}'"
+      "w=$(hyprctl -j activewindow 2>/dev/null)",
+      "jq -e 'type == \"object\" and (.address // \"\") != \"\"' >/dev/null 2>&1 <<<\"$w\" || w=null",
+      "jq -cn --arg t \"$t\" --argjson c \"$c\" --argjson w \"$w\" '{text: $t, cursor: $c, window: (if $w then {address: $w.address, class: ($w.class // \"\")} else null end)}'"
     ].join("\n")]
     stdout: StdioCollector {
       waitForEnd: true
@@ -246,9 +328,67 @@ Item {
     }
   }
 
+  // Waits (up to 700 ms) for the copy shortcut to change the clipboard.
+  Timer {
+    id: copyWait
+    interval: 30
+    repeat: true
+    onTriggered: {
+      var p = root.pending
+      if (!p) { stop(); return }
+      if (root.clipSeq > p.seq) { stop(); root.onCopyWaited(true) }
+      else if (Date.now() > p.until) { stop(); root.onCopyWaited(false) }
+    }
+  }
+
+  Process {
+    id: clipRead
+    command: ["bash", "-c", "timeout 2 wl-paste --type text --no-newline 2>/dev/null | head -c 20000"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.onClipboardRead(text)
+    }
+  }
+
+  // Note the focused window on every primary-selection change, and count
+  // clipboard changes. The selected text itself is read and thrown away.
+  Process {
+    id: primaryWatch
+    running: true
+    command: ["wl-paste", "--primary", "--watch", "bash", "-c", "cat >/dev/null; echo changed"]
+    stdout: SplitParser {
+      onRead: function(line) {
+        if (String(line).trim() !== "changed") return
+        var t = Hyprland.activeToplevel
+        root.primaryOwner = t ? Model.normAddress(t.address) : ""
+      }
+    }
+    onExited: watchRestart.restart()
+  }
+
+  Process {
+    id: clipWatch
+    running: true
+    command: ["wl-paste", "--watch", "bash", "-c", "cat >/dev/null; echo changed"]
+    stdout: SplitParser {
+      onRead: function(line) { if (String(line).trim() === "changed") root.clipSeq += 1 }
+    }
+    onExited: watchRestart.restart()
+  }
+
+  Timer {
+    id: watchRestart
+    interval: 2000
+    onTriggered: {
+      if (!primaryWatch.running) primaryWatch.running = true
+      if (!clipWatch.running) clipWatch.running = true
+    }
+  }
+
   Process {
     id: crowProc
     property string requestedText: ""
+    property var wanted: []
     stdout: StdioCollector { id: crowOut; waitForEnd: true }
     onExited: function(exitCode) { Qt.callLater(function() { root.onCrowExited(exitCode) }) }
   }
@@ -281,51 +421,61 @@ Item {
 
   // ── Popup card next to the pointer ───────────────────────────────────────
 
-  PanelWindow {
-    id: popup
-    visible: root.popupOpened
-    anchors { top: true; bottom: true; left: true; right: true }
-    color: "transparent"
-    exclusionMode: ExclusionMode.Ignore
-    WlrLayershell.namespace: "drorko-translate"
-    WlrLayershell.layer: WlrLayer.Overlay
-    WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
-    // Only the card takes clicks; everything around it reaches the windows below.
-    mask: Region { item: card }
+  LazyLoader {
+    active: root.popupOpened
 
-    TranslatePopup {
-      id: card
-      strings: strings
-      phase: root.popupState
-      source: root.popupSource
-      result: root.popupResult
-      error: root.popupError
-      copied: root.copyResult
-      readonly property var spot: Model.placeCard(root.pointerX, root.pointerY, width, height,
-        popup.width, popup.height, Style.space(22))
-      x: spot.x
-      y: spot.y
-      onHoveredChanged: root.popupHovered = hovered
-      onCopyRequested: {
-        if (root.popupResult) root.copyText(root.popupResult.translation)
-        root.closePopup()
+    PanelWindow {
+      id: popup
+      screen: root.popupScreen
+      anchors { top: true; bottom: true; left: true; right: true }
+      color: "transparent"
+      exclusionMode: ExclusionMode.Ignore
+      WlrLayershell.namespace: "drorko-translate"
+      WlrLayershell.layer: WlrLayer.Overlay
+      WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+      // Only the card takes clicks; everything around it reaches the windows below.
+      mask: Region { item: card }
+
+      TranslatePopup {
+        id: card
+        strings: pluginStrings
+        phase: root.popupState
+        source: root.popupSource
+        result: root.popupResult
+        error: root.popupError
+        copied: root.copyResult
+        readonly property var spot: Model.placeCard(root.pointerX, root.pointerY, width, height,
+          popup.width, popup.height, Style.space(22))
+        x: spot.x
+        y: spot.y
+        onHoveredChanged: root.popupHovered = hovered
+        onCopyRequested: {
+          if (root.popupResult) root.copyText(root.popupResult.translation)
+          root.closePopup()
+        }
+        onDismissRequested: root.closePopup()
       }
-      onDismissRequested: root.closePopup()
     }
   }
 
   // ── History overlay ──────────────────────────────────────────────────────
 
-  HistoryOverlay {
-    strings: strings
-    opened: root.historyOpened
-    history: root.history
-    onCloseRequested: root.historyOpened = false
-    onCopyRequested: function(text) {
-      root.historyOpened = false
-      root.copyText(text)
+  Loader {
+    active: root.historyLoaded
+    // Opened is set after loading, so the overlay sees it change to true.
+    onLoaded: item.opened = Qt.binding(function() { return root.historyOpened })
+
+    sourceComponent: HistoryOverlay {
+      strings: pluginStrings
+      opened: false
+      history: root.history
+      onCloseRequested: root.historyOpened = false
+      onCopyRequested: function(text) {
+        root.historyOpened = false
+        root.copyText(text)
+      }
+      onRemoveRequested: function(index) { root.removeHistoryAt(index) }
+      onClearRequested: root.clearHistory()
     }
-    onRemoveRequested: function(index) { root.removeHistoryAt(index) }
-    onClearRequested: root.clearHistory()
   }
 }

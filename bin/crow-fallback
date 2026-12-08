@@ -3,6 +3,10 @@
 # Runs crow against several Mozhi instances and engines, printing the first JSON
 # result that holds a translation. Public instances often get rate-limited
 # (HTTP 429), mostly on the Google engine, so one failure shouldn't mean no answer.
+#
+# For each engine all instances are asked at once and the first good answer
+# wins; the next engine is tried only when every instance failed. So the worst
+# case is one 6-second wait per engine rather than one per instance.
 langs=$1 text=$2
 
 configured=$(sed -n 's/^Instance=//p' "${XDG_CONFIG_HOME:-$HOME/.config}/crow-translate/crow-translate.conf" 2>/dev/null | head -1)
@@ -11,13 +15,36 @@ for u in "$configured" https://mozhi.pussthecat.org https://mozhi.aryak.me https
   [[ -n $u && " ${instances[*]} " != *" $u "* ]] && instances+=("$u")
 done
 
+dir=$(mktemp -d) || exit 1
+jobs_started=()
+cleanup() {
+  # Each try runs in its own process group (setsid), so this also stops its crow.
+  for pid in "${jobs_started[@]}"; do kill -- "-$pid" 2>/dev/null; done
+  rm -rf "$dir"
+}
+trap cleanup EXIT
+trap 'exit 143' TERM INT
+
+# One try: engine, instance URL, langs, text, result dir. Writes the answer to
+# <dir>/ok only when it holds a translation.
+try='out=$(timeout --foreground 6 crow -j -e "$1" -u "$2" -t "$3" -- "$4" 2>/dev/null) || exit 1
+jq -e ".translations | map(select((.text // \"\") | test(\"\\\\S\"))) | length > 0" >/dev/null 2>&1 <<<"$out" || exit 1
+printf "%s\n" "$out" > "$5/try.$$" && mv -f "$5/try.$$" "$5/ok"'
+
 for engine in google bing yandex; do
+  count=0
   for url in "${instances[@]}"; do
-    out=$(timeout 6 crow -j -e "$engine" -u "$url" -t "$langs" -- "$text" 2>/dev/null) || continue
-    if jq -e '.translations | map(select((.text // "") | test("\\S"))) | length > 0' >/dev/null 2>&1 <<<"$out"; then
-      printf '%s\n' "$out"
-      exit 0
-    fi
+    setsid bash -c "$try" _ "$engine" "$url" "$langs" "$text" "$dir" &
+    jobs_started+=("$!")
+    count=$((count + 1))
   done
+  for ((i = 0; i < count; i++)); do
+    wait -n 2>/dev/null
+    [[ -s $dir/ok ]] && break
+  done
+  if [[ -s $dir/ok ]]; then
+    cat "$dir/ok"
+    exit 0
+  fi
 done
 exit 1

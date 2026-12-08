@@ -30,6 +30,53 @@ function languages(settings, uiLanguage) {
   return ui === "en" ? ["en", "es"] : [ui, "en"]
 }
 
+// Letters of the scripts a language is written in, for languages whose script
+// tells them apart reliably. Online detection can't be trusted for these:
+// short words get guessed as other languages, and Google calls Hebrew "iw".
+var SCRIPT_LETTERS = {
+  he: /[א-תװ-ײיִ-ﭏ]/g
+}
+// Letters of any script (Latin, Greek, Cyrillic, Hebrew, Arabic, Thai, CJK,
+// Hangul), so digits and punctuation don't count either way.
+var ANY_LETTER = /[A-Za-zÀ-ɏͰ-ϿЀ-ӿא-תװ-ײיִ-ﭏؠ-يٮ-ۓۺ-ۿݐ-ݿࢠ-ࣿก-ะ぀-ヿ一-鿿가-힯]/g
+
+function countMatches(text, re) {
+  var m = String(text || "").match(re)
+  return m ? m.length : 0
+}
+
+// The language to translate `text` into: the first language, unless the text
+// is written in it (at least half its letters are in that language's script),
+// then the second. "" when the first language has no script rule here, so the
+// online detection decides as before.
+function targetFor(text, wanted) {
+  var list = Array.isArray(wanted) ? wanted : []
+  if (list.length < 2 || !SCRIPT_LETTERS[list[0]]) return ""
+  var own = countMatches(text, SCRIPT_LETTERS[list[0]])
+  var all = countMatches(text, ANY_LETTER)
+  return own > 0 && own * 2 >= all ? list[1] : list[0]
+}
+
+// The history entry translating `source` into one of `targets` (first match,
+// so the newest), or null. Lets a repeat show instantly without going online.
+function findEntry(history, source, targets) {
+  var values = Array.isArray(history) ? history : []
+  var wanted = Array.isArray(targets) ? targets : []
+  if (!source || wanted.length === 0) return null
+  for (var i = 0; i < values.length; i++) {
+    var e = values[i]
+    if (e && e.source === source && wanted.indexOf(e.to) >= 0 && e.from !== e.to) return e
+  }
+  return null
+}
+
+// Hyprland window addresses come as "0x55ec…" from hyprctl and without the
+// prefix from Quickshell; compare them in one form.
+function normAddress(value) {
+  var a = String(value || "").trim().toLowerCase().replace(/^0x/, "")
+  return /^[0-9a-f]+$/.test(a) ? a : ""
+}
+
 function parseSettings(raw) {
   try {
     var parsed = JSON.parse(String(raw || "{}"))

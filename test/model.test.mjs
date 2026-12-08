@@ -28,6 +28,42 @@ const tests = {
     assert.deepEqual(M.languages({}, "pt-BR"), ["pt", "en"])
     assert.deepEqual(M.languages(null, "en"), ["en", "es"])
   },
+  "targetFor: Hebrew goes to the second language, everything else to Hebrew"() {
+    const he = ["he", "en"]
+    assert.equal(M.targetFor("שלום, מה שלומך?", he), "en")
+    assert.equal(M.targetFor("פתחתי PR חדש ב-GitHub היום", he), "en")
+    assert.equal(M.targetFor("Chazan", he), "he")
+    assert.equal(M.targetFor("حلاس؟ رحت منا؟", he), "he")
+    assert.equal(M.targetFor("Привет, как дела?", he), "he")
+    assert.equal(M.targetFor("Bonjour à tous", he), "he")
+    assert.equal(M.targetFor("I saw the word שלום on a sign today", he), "he")
+    assert.equal(M.targetFor("123 !!", he), "he")
+  },
+  "targetFor leaves languages without a script rule to online detection"() {
+    assert.equal(M.targetFor("hello", ["de", "en"]), "")
+    assert.equal(M.targetFor("hello", ["he"]), "")
+    assert.equal(M.targetFor("hello", null), "")
+  },
+  "findEntry finds the newest translation of the same text into a wanted language"() {
+    const h = [
+      { source: "שלום", translation: "Hello", from: "he", to: "en" },
+      { source: "hi", translation: "היי", from: "en", to: "he" },
+      { source: "שלום", translation: "Hi", from: "he", to: "en" },
+      { source: "same", translation: "same", from: "he", to: "he" },
+    ]
+    assert.equal(M.findEntry(h, "שלום", ["en"]).translation, "Hello")
+    assert.equal(M.findEntry(h, "hi", ["he"]).translation, "היי")
+    assert.equal(M.findEntry(h, "hi", ["en"]), null)
+    assert.equal(M.findEntry(h, "same", ["he"]), null)
+    assert.equal(M.findEntry(h, "", ["en"]), null)
+    assert.equal(M.findEntry(null, "שלום", ["en"]), null)
+  },
+  "normAddress compares hyprctl and Quickshell addresses alike"() {
+    assert.equal(M.normAddress("0x55EC8914f7d0"), "55ec8914f7d0")
+    assert.equal(M.normAddress("55ec8914f7d0"), "55ec8914f7d0")
+    assert.equal(M.normAddress("address:0x1; rm"), "")
+    assert.equal(M.normAddress(undefined), "")
+  },
   "parseSettings tolerates junk"() {
     assert.deepEqual(M.parseSettings("not json"), {})
     assert.deepEqual(M.parseSettings("[1]"), {})
