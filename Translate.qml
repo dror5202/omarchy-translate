@@ -83,7 +83,7 @@ Item {
     }
     var mods = root.terminalClass.test(String(win["class"] || "")) ? "CTRL SHIFT" : "CTRL"
     root.pending = { cursor: cursor, primary: primary, seq: root.clipSeq, until: Date.now() + 700 }
-    Hyprland.dispatch('hl.dsp.send_shortcut({ mods = "' + mods + '", key = "C", window = "address:0x' + address + '" })')
+    Hyprland.dispatch('hl.dsp.send_shortcut({ mods = "' + mods + '", key = "code:54", window = "address:0x' + address + '" })')
     copyWait.start()
   }
 
